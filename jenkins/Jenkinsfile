@@ -1,0 +1,82 @@
+pipeline {
+    agent any
+
+    environment {
+        IMAGE_NAME = "aceest-fitness"
+        IMAGE_TAG  = "${env.BUILD_NUMBER}"
+        PYTHON     = "python3"
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                echo "Pulling latest code from GitHub..."
+                checkout scm
+            }
+        }
+
+        stage('Install Dependencies') {
+            steps {
+                echo "Installing Python dependencies..."
+                sh """
+                    ${PYTHON} -m pip install --upgrade pip
+                    ${PYTHON} -m pip install -r requirements.txt
+                """
+            }
+        }
+
+        stage('Lint') {
+            steps {
+                echo "Running flake8 lint check..."
+                sh """
+                    ${PYTHON} -m pip install flake8 --quiet
+                    flake8 src/app.py --count --select=E9,F63,F7,F82 \
+                        --show-source --statistics
+                """
+            }
+        }
+
+        stage('Unit Tests') {
+            steps {
+                echo "Running Pytest suite..."
+                sh "${PYTHON} -m pytest tests/ -v --tb=short"
+            }
+        }
+
+        stage('Docker Build') {
+            steps {
+                echo "Building Docker image: ${IMAGE_NAME}:${IMAGE_TAG}..."
+                sh "docker build -f docker/Dockerfile -t ${IMAGE_NAME}:${IMAGE_TAG} ."
+                sh "docker tag ${IMAGE_NAME}:${IMAGE_TAG} ${IMAGE_NAME}:latest"
+            }
+        }
+
+        stage('Docker Smoke Test') {
+            steps {
+                echo "Running container smoke test..."
+                sh """
+                    docker run -d --name aceest-jenkins-smoke \
+                        -p 5099:5001 ${IMAGE_NAME}:${IMAGE_TAG}
+                    sleep 5
+                    curl --fail http://localhost:5099/health
+                    docker stop aceest-jenkins-smoke
+                    docker rm aceest-jenkins-smoke
+                """
+            }
+        }
+
+    }
+
+    post {
+        success {
+            echo "BUILD SUCCESS — ACEest pipeline completed cleanly."
+        }
+        failure {
+            echo "BUILD FAILED — Check the console output above for details."
+        }
+        always {
+            sh "docker image prune -f || true"
+        }
+    }
+}
